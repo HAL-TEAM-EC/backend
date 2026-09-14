@@ -2,7 +2,6 @@
 
 namespace Database\Seeders;
 
-use App\Models\User;
 use Illuminate\Database\Console\Seeds\WithoutModelEvents;
 use Illuminate\Database\Seeder;
 
@@ -11,15 +10,24 @@ class DatabaseSeeder extends Seeder
     use WithoutModelEvents;
 
     /**
-     * Seed the application's database.
+     * 外部キーの依存関係順に流す。マイグレーションの作成順と同じ。
+     * 認証は別APIサーバー側にあり、このDBに users テーブルは存在しないため
+     * ユーザーのシードは行わない（orders.user_id / carts.user_id は外部IDを保持するだけ）。
      */
     public function run(): void
     {
-        // User::factory(10)->create();
-
-        User::factory()->create([
-            'name' => 'Test User',
-            'email' => 'test@example.com',
+        $this->call([
+            CategorySeeder::class,
+            SpeciesSeeder::class,
+            ProductSeeder::class,
+            CreatureSeeder::class,
+            SetSaleSeeder::class,
+            TagSeeder::class,
+            ProductTagSeeder::class,
+            ImageSeeder::class,
+            OrderSeeder::class,
+            OrderItemSeeder::class,
+            CartSeeder::class,
         ]);
     }
 }
