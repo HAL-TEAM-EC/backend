@@ -13,6 +13,7 @@ use App\Models\Creature;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
+use App\Support\Tax;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -44,23 +45,25 @@ class OrderService
     /** デッドロック検知時の再試行回数 */
     private const MAX_ATTEMPTS = 3;
 
-    /** 税率(%)。base_price が税込なので内税額の算出に使う */
-    private const TAX_RATE_PERCENT = 10;
-
     public function __construct(
         private readonly StockService $stock,
         private readonly CreatureService $creatures,
+        private readonly ShippingService $shipping,
     ) {
     }
 
     /**
      * カートの内容から注文を確定する。
      *
-     * @param  array<string, mixed>  $shipping 配送先。orders のスナップショット項目
+     * 送料は小計が確定してからでないと決まらない（一定額以上で無料になるため）ので、
+     * 注文レコードは 0 で作っておき、明細を入れ終わってから金額をまとめて確定させる。
+     *
+     * @param  array<string, mixed>  $shipping          配送先。orders のスナップショット項目
+     * @param  int|null              $shippingFeeOverride 送料を明示指定する場合のみ
      */
-    public function place(?int $userId, array $shipping, string $paymentMethod, int $shippingFee = 0): Order
+    public function place(?int $userId, array $shipping, string $paymentMethod, ?int $shippingFeeOverride = null): Order
     {
-        return DB::transaction(function () use ($userId, $shipping, $paymentMethod, $shippingFee) {
+        return DB::transaction(function () use ($userId, $shipping, $paymentMethod, $shippingFeeOverride) {
             // --- 1. カート行をロックする。二重サブミットをここで止める ---
             $cartRows = Cart::query()
                 ->forUser($userId)
@@ -89,7 +92,7 @@ class OrderService
                 ->get()
                 ->keyBy('id');
 
-            $order = $this->createOrder($userId, $shipping, $paymentMethod, $shippingFee);
+            $order = $this->createOrder($userId, $shipping, $paymentMethod);
 
             // --- 4. カート行ごとに引き当てて明細を作る ---
             $subtotal = 0;
@@ -103,12 +106,16 @@ class OrderService
                 $subtotal += $this->fulfil($order, $row, $product, $locked);
             }
 
-            // --- 5. 金額を確定する ---
+            // --- 5. 金額を確定する。送料は小計が決まってからでないと出せない ---
+            $shippingFee = $shippingFeeOverride
+                ?? $this->shipping->feeFor($subtotal, $shipping['shipping_prefecture'] ?? null);
             $total = $subtotal + $shippingFee;
+
             $order->forceFill([
-                'subtotal'    => $subtotal,
-                'total_price' => $total,
-                'tax_amount'  => $this->includedTax($total),
+                'subtotal'     => $subtotal,
+                'shipping_fee' => $shippingFee,
+                'total_price'  => $total,
+                'tax_amount'   => Tax::includedIn($total),
             ])->save();
 
             // --- 6. 確定したカート行を破棄する ---
@@ -272,7 +279,7 @@ class OrderService
     }
 
     /** @param  array<string, mixed>  $shipping */
-    private function createOrder(?int $userId, array $shipping, string $paymentMethod, int $shippingFee): Order
+    private function createOrder(?int $userId, array $shipping, string $paymentMethod): Order
     {
         return Order::create([
             'order_number'           => $this->generateOrderNumber(),
@@ -280,7 +287,7 @@ class OrderService
             'payment_method'         => $paymentMethod,
             'status'                 => OrderStatus::PENDING,
             'subtotal'               => 0,
-            'shipping_fee'           => $shippingFee,
+            'shipping_fee'           => 0,
             'total_price'            => 0,
             'tax_amount'             => 0,
             'shipping_name'          => $shipping['shipping_name'],
@@ -306,11 +313,5 @@ class OrderService
     private function generateOrderNumber(): string
     {
         return sprintf('ORD-%s-%s', now()->format('Ymd'), strtoupper(Str::random(8)));
-    }
-
-    /** 税込金額から内税額を求める */
-    private function includedTax(int $taxIncludedTotal): int
-    {
-        return intdiv($taxIncludedTotal * self::TAX_RATE_PERCENT, 100 + self::TAX_RATE_PERCENT);
     }
 }

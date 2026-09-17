@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Models\Category;
 use App\Models\Creature;
 use App\Models\Product;
 use App\Models\Species;
@@ -41,6 +42,7 @@ class AppServiceProvider extends ServiceProvider
     private function enforceMorphMap(): void
     {
         Relation::enforceMorphMap([
+            'categories' => Category::class,
             'products'  => Product::class,
             'creatures' => Creature::class,
             'species'   => Species::class,

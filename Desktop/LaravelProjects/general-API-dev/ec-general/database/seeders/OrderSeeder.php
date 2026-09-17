@@ -7,13 +7,20 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * 注文を18件生成する。
+ * 注文を12件生成する。
  * 金額（subtotal / total_price / tax_amount）はここでは 0 で作り、
  * OrderItemSeeder が明細を入れたあとに実額へ更新する。
  * user_id は外部の認証APIサーバーが持つIDなので FK は張られていない。NULL はゲスト注文。
  */
 class OrderSeeder extends Seeder
 {
+    /**
+     * 作成する注文数。
+     * 明細は売却済みの個体に1対1で対応するので、
+     * 明細ゼロの注文が出ないよう売却済み個体数より少なめにしてある。
+     */
+    private const ORDER_COUNT = 12;
+
     public function run(): void
     {
         $base = Carbon::create(2026, 4, 1, 11, 0, 0);
@@ -47,7 +54,7 @@ class OrderSeeder extends Seeder
         ];
         $payments = ['credit_card', 'credit_card', 'bank_transfer', 'cod'];
 
-        foreach ($shipping as $i => [$pref, $city, $line1, $line2, $postal, $phone, $name, $kana]) {
+        foreach (array_slice($shipping, 0, self::ORDER_COUNT) as $i => [$pref, $city, $line1, $line2, $postal, $phone, $name, $kana]) {
             $at = (clone $base)->addDays($i)->addHours($i % 7);
 
             DB::table('orders')->insert([

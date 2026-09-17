@@ -6,6 +6,7 @@ use App\Constants\CreatureGrade;
 use App\Exceptions\CreatureUnavailableException;
 use App\Models\Cart;
 use App\Models\Creature;
+use App\Support\Tax;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -31,8 +32,10 @@ class CartService
 {
     private const MAX_ATTEMPTS = 3;
 
-    public function __construct(private readonly StockService $stock)
-    {
+    public function __construct(
+        private readonly StockService $stock,
+        private readonly ShippingService $shipping,
+    ) {
     }
 
     /**
@@ -156,6 +159,111 @@ class CartService
     public function stockForRows(Collection $rows): Collection
     {
         return $this->stock->stockMap($rows->pluck('product_id')->unique()->all());
+    }
+
+    /**
+     * カートの内容を、表示に必要な判定付きで取得する。
+     *
+     * ER図の注記どおり「他の画面に遷移するタイミングで creature の状態が
+     * 変わっていないか確認し、変わっていたら注意表示と価格の変更」を行うための材料を作る。
+     * ここでの判定はあくまで表示用で、購入可否の確定はロックを取る注文確定時に行う。
+     *
+     * 各行には以下を載せる（いずれも carts テーブルには存在しない表示専用の属性）。
+     *   unit_price      … 現時点の税込単価
+     *   available_stock … (product_id, grade) の合算在庫
+     *   moq_number      … 最小注文数
+     *   is_orderable    … この行単体で注文できるか
+     *   alerts          … 注意表示の種別
+     *
+     * @return Collection<int, Cart>
+     */
+    public function review(?int $userId): Collection
+    {
+        $rows = Cart::query()
+            ->forUser($userId)
+            ->with(['product.species', 'product.images', 'creature.images'])
+            ->orderBy('id')
+            ->get();
+
+        if ($rows->isEmpty()) {
+            return $rows;
+        }
+
+        $stockMap = $this->stockForRows($rows);
+
+        foreach ($rows as $row) {
+            $alerts  = [];
+            $product = $row->product;
+
+            // 商品が取扱終了（論理削除）になっている
+            if ($product === null) {
+                $row->setAttribute('unit_price', null);
+                $row->setAttribute('available_stock', 0);
+                $row->setAttribute('moq_number', null);
+                $row->setAttribute('is_orderable', false);
+                $row->setAttribute('alerts', ['product_unavailable']);
+
+                continue;
+            }
+
+            $creature = $row->creature;
+
+            // 名指しした個体が売れた・販売停止になった。grade は残っているので
+            // 代替候補の探索自体は続けられる
+            if ($row->creature_id !== null
+                && ($creature === null || $creature->is_sold || ! $creature->is_sellable)) {
+                $alerts[] = 'creature_unavailable';
+            }
+
+            $adjustment = ($creature !== null && $creature->is_sellable && ! $creature->is_sold)
+                ? $creature->price_adjustment
+                : 0;
+            $unitPrice = $product->base_price + $adjustment;
+
+            $stock = (int) ($stockMap->get($this->stock->key($product->id, $row->grade)) ?? 0);
+
+            if ($stock < $row->quantity) {
+                $alerts[] = 'out_of_stock';
+            }
+
+            if (! $product->satisfiesMinimumOrderQuantity($row->quantity)) {
+                $alerts[] = 'below_moq';
+            }
+
+            $row->setAttribute('unit_price', $unitPrice);
+            $row->setAttribute('available_stock', $stock);
+            $row->setAttribute('moq_number', $product->moq_number);
+            $row->setAttribute('is_orderable', $alerts === []);
+            $row->setAttribute('alerts', $alerts);
+        }
+
+        return $rows;
+    }
+
+    /**
+     * カート全体の合計。注文確定前の見積もり表示に使う。
+     *
+     * @param  Collection<int, Cart>  $rows review() の戻り値
+     * @return array{subtotal:int, shipping_fee:int, total:int, tax_amount:int, orderable:bool}
+     */
+    public function summarise(Collection $rows, ?string $prefecture = null): array
+    {
+        $subtotal = 0;
+        foreach ($rows as $row) {
+            $subtotal += (int) ($row->unit_price ?? 0) * $row->quantity;
+        }
+
+        $shippingFee = $this->shipping->feeFor($subtotal, $prefecture);
+        $total       = $subtotal + $shippingFee;
+
+        return [
+            'subtotal'     => $subtotal,
+            'shipping_fee' => $shippingFee,
+            'total'        => $total,
+            'tax_amount'   => Tax::includedIn($total),
+            'orderable'    => $rows->isNotEmpty()
+                && $rows->every(fn (Cart $row) => $row->is_orderable === true),
+        ];
     }
 
     /**

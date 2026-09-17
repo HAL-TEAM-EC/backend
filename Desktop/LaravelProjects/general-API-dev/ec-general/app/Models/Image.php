@@ -8,7 +8,12 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 
 /**
- * 別場所のストレージに保管した画像のパスを保持する。
+ * 画像のパスを保持する。
+ *
+ * 実ファイルは public/image/<カテゴリ>/<種族>-NN.jpg に置いてあり、
+ * path には public/ からの相対パス（image/fishes/beta-01.jpg）を入れる。
+ * public/ がドキュメントルートなので、この値がそのまま URL のパス部分になる。
+ * 配信用の絶対URLは ImageResource が asset() で組み立てる。
  *
  * imageable_type には AppServiceProvider の enforceMorphMap で登録した別名
  * （'products' / 'creatures' / 'species'）が入る。フルクラス名は入らない。

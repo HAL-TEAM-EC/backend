@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
@@ -46,15 +48,31 @@ class Category extends Model
         return $this->hasMany(self::class, 'parent_id')->orderBy('sort_order');
     }
 
-    /** 子孫をまとめて引く。階層が深い場合に N+1 を避けるために使う */
-    public function descendants(): HasMany
+    /**
+     * 子を再帰的に引く。木構造をまとめて取るときに使う。
+     *
+     * children() と同じリレーションだが、名前を分けているのは
+     * 「子だけ」と「子孫すべて」を呼び分けられるようにするため。
+     * with('childrenRecursive') で階層の深さぶん自動的に展開される。
+     */
+    public function childrenRecursive(): HasMany
     {
-        return $this->children()->with('descendants');
+        return $this->children()->with(['childrenRecursive', 'images']);
     }
 
     public function species(): HasMany
     {
         return $this->hasMany(Species::class);
+    }
+
+    public function images(): MorphMany
+    {
+        return $this->morphMany(Image::class, 'imageable')->orderBy('sort_order');
+    }
+
+    public function primaryImage(): MorphOne
+    {
+        return $this->morphOne(Image::class, 'imageable')->where('is_primary', true);
     }
 
     public function scopeRoots(Builder $query): Builder
